@@ -88,12 +88,48 @@ app.use((req, res, next) => {
   next();
 });
 
-// Configure CORS
+// Security headers for Express responses
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+// Configure CORS with explicit origin allowlist
+const ALLOWED_ORIGINS = new Set(
+  [
+    process.env.APP_URL,
+    process.env.BASE_URL,
+    process.env.SITE_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
+    'https://back-end-website.vercel.app',
+    'https://trishul-website.vercel.app',
+    'https://www.trishulmetal.com',
+    'https://trishulmetal.com',
+  ]
+    .filter(Boolean)
+    .map((u) => u.replace(/\/+$/, '').toLowerCase())
+);
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow local development and same-origin requests
-      callback(null, true);
+      // Allow same-origin / server-to-server requests (no Origin header)
+      if (!origin) return callback(null, true);
+      const normalized = origin.replace(/\/+$/, '').toLowerCase();
+      if (ALLOWED_ORIGINS.has(normalized)) {
+        return callback(null, true);
+      }
+      if (
+        process.env.NODE_ENV !== 'production' &&
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)
+      ) {
+        return callback(null, true);
+      }
+      return callback(null, false);
     },
     credentials: true,
   })

@@ -56,7 +56,6 @@ export function getEmailTransporter() {
         user: user.trim(),
         pass: typeof pass === 'string' ? pass.trim() : pass,
       },
-      tls: { rejectUnauthorized: false },
     });
   }
 

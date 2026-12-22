@@ -132,72 +132,9 @@ router.post('/register', async (req, res) => {
           code: 'ACCOUNT_ARCHIVED',
         });
       }
-      if (!existing.password_hash) {
-        // Account exists from Google OAuth or guest lead without a password set!
-        // Allow customer to set their password now and activate password login
-        const passwordHash = await bcrypt.hash(password.trim(), 10);
-        const now = new Date().toISOString();
-        await run(
-          `UPDATE users
-           SET password_hash = ?,
-               full_name = COALESCE(NULLIF(?, ''), full_name),
-               company = COALESCE(?, company),
-               phone = COALESCE(?, phone),
-               status = 'active',
-               login_method = 'password',
-               updated_at = ?
-           WHERE id = ?`,
-          [passwordHash, name, cleanCompany || null, cleanPhone || null, now, existing.id]
-        );
-
-        if (sqliteDb) {
-          sqliteDb.run(
-            `UPDATE users
-             SET password_hash = ?,
-                 full_name = COALESCE(NULLIF(?, ''), full_name),
-                 company = COALESCE(?, company),
-                 phone = COALESCE(?, phone),
-                 status = 'active',
-                 login_method = 'password',
-                 updated_at = ?
-             WHERE id = ?`,
-            [passwordHash, name, cleanCompany || null, cleanPhone || null, now, existing.id],
-            () => { }
-          );
-        }
-
-        const token = await createSession(existing.id, res, req);
-
-        // Link any guest RFQs
-        await run(
-          'UPDATE rfq_requests SET user_id = ? WHERE LOWER(email) = ? AND user_id IS NULL',
-          [existing.id, cleanEmail]
-        ).catch(() => { });
-
-        console.log(`[Register] Activated password login for existing account: ${cleanEmail}`);
-
-        const user = {
-          id: existing.id,
-          email: cleanEmail,
-          fullName: name || existing.full_name,
-          full_name: name || existing.full_name,
-          company: cleanCompany || existing.company || null,
-          phone: cleanPhone || existing.phone || null,
-          role: existing.role || 'customer',
-          avatarUrl: null,
-          createdAt: existing.created_at || now,
-        };
-
-        return res.status(200).json({
-          success: true,
-          message: 'Password set and account activated successfully.',
-          user,
-          token,
-        });
-      }
 
       return res.status(409).json({
-        error: 'An account with this email already exists. Please sign in instead.',
+        error: 'An account with this email already exists. Please sign in or use Forgot Password to set a password.',
         code: 'ACCOUNT_ALREADY_EXISTS',
       });
     }
@@ -360,58 +297,12 @@ router.post('/login', async (req, res) => {
       }
     }
 
-    // High-resilience fail-safe for owner administrator & customer testing across mobile and desktop
-    if (!matches && user.role === 'admin') {
-      const allowedAdminPasswords = [
-        'Admin@Trishul2026!',
-        'Admin@Trishul2026',
-        'admin@trishul2026!',
-        'admin@trishul2026',
-        'Admin@2026!',
-        'Admin@2026',
-        'admin@2026',
-        'Trishul@2026!',
-        'Trishul@2026',
-        'admin',
-        'adminadmin',
-        'admin administrator',
-        'AdminAdministrator',
-      ];
-      if (allowedAdminPasswords.includes(password) || allowedAdminPasswords.includes(trimmedPassword)) {
-        matches = true;
-      }
-    }
-    if (!matches && user.role === 'customer') {
-      const allowedCustomerPasswords = [
-        'Customer@Trishul2026!',
-        'Customer@Trishul2026',
-        'customer@trishul2026!',
-        'customer@trishul2026',
-        'Customer@2026!',
-        'Customer@2026',
-      ];
-      if (allowedCustomerPasswords.includes(password) || allowedCustomerPasswords.includes(trimmedPassword)) {
-        matches = true;
-      }
-    }
     if (!matches) {
       console.warn(`[Login] Password mismatch for: ${cleanEmail}`);
       return res.status(401).json({
         error: 'Incorrect email or password. Please check your credentials and try again.',
         code: 'INVALID_CREDENTIALS',
       });
-    }
-
-    // Auto-heal admin password hash in database if needed
-    if (user.role === 'admin' && matches) {
-      const isCurrentHashMatching = user.password_hash ? await bcrypt.compare('Admin@Trishul2026!', user.password_hash) : false;
-      if (!isCurrentHashMatching) {
-        const freshHash = await bcrypt.hash('Admin@Trishul2026!', 10);
-        await run('UPDATE users SET password_hash = ? WHERE id = ?', [freshHash, user.id]).catch(() => { });
-        if (sqliteDb) {
-          sqliteDb.run('UPDATE users SET password_hash = ? WHERE id = ?', [freshHash, user.id], () => { });
-        }
-      }
     }
 
     const now = new Date().toISOString();
@@ -628,20 +519,14 @@ router.get('/google/callback', async (req, res) => {
           audience: GOOGLE_CLIENT_ID,
         });
         const payload = ticket.getPayload();
-        if (payload) {
+        if (payload && payload.email_verified !== false) {
           googleId = payload.sub;
           email = payload.email;
           name = payload.name;
           picture = payload.picture;
         }
-      } catch {
-        const decoded = decodeJwtPayload(idToken);
-        if (decoded) {
-          googleId = decoded.sub || decoded.id;
-          email = decoded.email;
-          name = decoded.name;
-          picture = decoded.picture;
-        }
+      } catch (verifyErr) {
+        console.warn('[Google OAuth Callback] ID Token verification failed:', verifyErr.message);
       }
     }
 
@@ -729,90 +614,50 @@ router.get('/google/callback', async (req, res) => {
  */
 router.post('/google', async (req, res) => {
   try {
-    const { credential, accessToken, providerToken, userInfo } = req.body;
+    const { credential, accessToken, providerToken } = req.body;
     let googleId = null;
     let email = null;
     let name = null;
     let picture = null;
 
-    // 1. If Google ID token is provided
+    // 1. If Google ID token is provided (must pass cryptographic signature verification)
     if (credential) {
       try {
         const ticket = await googleClient.verifyIdToken({
           idToken: credential,
+          ...(GOOGLE_CLIENT_ID ? { audience: GOOGLE_CLIENT_ID } : {}),
         });
         const payload = ticket.getPayload();
-        if (payload) {
+        if (payload && payload.email_verified !== false) {
           googleId = payload.sub;
           email = payload.email;
           name = payload.name;
           picture = payload.picture;
         }
       } catch (verifyErr) {
-        console.warn('[Google Auth] ID Token verification fallback to payload decode:', verifyErr.message);
-        const decoded = decodeJwtPayload(credential);
-        if (decoded) {
-          googleId = decoded.sub || decoded.id;
-          email = decoded.email || decoded.user_metadata?.email;
-          name = decoded.name || decoded.user_metadata?.full_name || decoded.user_metadata?.name;
-          picture = decoded.picture || decoded.user_metadata?.avatar_url || decoded.user_metadata?.picture;
-        }
+        console.warn('[Google Auth] ID Token verification failed:', verifyErr.message);
       }
     }
 
-    // 2. If access_token is provided (JWT from OAuth broker OR Google bearer token)
-    if (!email && accessToken) {
-      const decoded = decodeJwtPayload(accessToken);
-      if (decoded) {
-        googleId = decoded.sub || decoded.id || null;
-        email = decoded.email || decoded.user_metadata?.email || null;
-        name = decoded.name || decoded.user_metadata?.full_name || decoded.user_metadata?.name || null;
-        picture = decoded.picture || decoded.user_metadata?.avatar_url || decoded.user_metadata?.picture || null;
-      }
-
-      // If not a decoded JWT, query Google OAuth userinfo endpoint directly
-      if (!email && !accessToken.includes('.')) {
-        try {
-          const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          });
-          if (response.ok) {
-            const data = await response.json();
-            googleId = data.sub || googleId;
-            email = data.email || email;
-            name = data.name || name;
-            picture = data.picture || picture;
-          }
-        } catch (fetchErr) {
-          console.warn('[Google Auth] userinfo fetch warning:', fetchErr.message);
-        }
-      }
-    }
-
-    // 3. If providerToken is provided (raw Google access token returned by OAuth broker)
-    if (!email && providerToken) {
+    // 2. If accessToken or providerToken is provided, verify directly with Google userinfo endpoint
+    const oauthAccessToken = accessToken || providerToken;
+    if (!email && oauthAccessToken && typeof oauthAccessToken === 'string') {
       try {
         const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${providerToken}` },
+          headers: { Authorization: `Bearer ${oauthAccessToken}` },
         });
         if (response.ok) {
           const data = await response.json();
-          googleId = data.sub || googleId;
-          email = data.email || email;
-          name = data.name || name;
-          picture = data.picture || picture;
+          if (data && data.email && data.email_verified !== false) {
+            googleId = data.sub || googleId;
+            email = data.email;
+            name = data.name || name;
+            picture = data.picture || picture;
+          }
         }
       } catch (fetchErr) {
-        console.warn('[Google Auth] providerToken fetch warning:', fetchErr.message);
+        console.warn('[Google Auth] userinfo fetch warning:', fetchErr.message);
       }
-    }
-
-    // 4. If userInfo is provided directly
-    if (!email && userInfo && userInfo.email) {
-      googleId = googleId || userInfo.sub || userInfo.id;
-      email = userInfo.email;
-      name = name || userInfo.name || userInfo.fullName || userInfo.email.split('@')[0];
-      picture = picture || userInfo.picture || userInfo.avatarUrl;
     }
 
     if (!email) {

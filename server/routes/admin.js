@@ -687,21 +687,6 @@ router.put('/password', async (req, res) => {
         match = await bcrypt.compare(trimmedCurr, admin.password_hash);
       }
       if (!match) {
-        const allowedAdminPasswords = [
-          'Admin@Trishul2026!',
-          'Admin@Trishul2026',
-          'admin@trishul2026!',
-          'admin@trishul2026',
-          'Admin@2026!',
-          'Admin@2026',
-          'Trishul@2026!',
-          'Trishul@2026',
-        ];
-        if (allowedAdminPasswords.includes(currentPassword) || allowedAdminPasswords.includes(trimmedCurr)) {
-          match = true;
-        }
-      }
-      if (!match) {
         return res.status(401).json({ error: 'Current password is incorrect.' });
       }
     }
@@ -1731,6 +1716,12 @@ router.get('/activity-logs', async (req, res) => {
  * GET /api/admin/export-csv
  * Export data to standard CSV
  */
+const csvEscape = (value) => {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+
 router.get('/export-csv', async (req, res) => {
   try {
     const { type = 'customers' } = req.query;
@@ -1739,7 +1730,7 @@ router.get('/export-csv', async (req, res) => {
       const customers = await all("SELECT id, full_name, email, company, phone, login_method, created_at FROM users WHERE role = 'customer'");
       let csv = 'ID,Full Name,Email,Company,Phone,Login Method,Registration Date\n';
       for (const c of customers) {
-        csv += `"${c.id}","${c.full_name || ''}","${c.email}","${c.company || ''}","${c.phone || ''}","${c.login_method}","${c.created_at}"\n`;
+        csv += `${[c.id, c.full_name || '', c.email, c.company || '', c.phone || '', c.login_method, c.created_at].map(csvEscape).join(',')}\n`;
       }
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename="trishul_customers.csv"');
@@ -1750,7 +1741,7 @@ router.get('/export-csv', async (req, res) => {
       const orders = await all("SELECT o.order_number, u.full_name, u.email, o.title, o.total_amount, o.currency, o.status, o.created_at FROM orders o JOIN users u ON u.id = o.user_id");
       let csv = 'Order Number,Customer Name,Customer Email,Title,Amount,Currency,Status,Created At\n';
       for (const o of orders) {
-        csv += `"${o.order_number}","${o.full_name}","${o.email}","${o.title}",${o.total_amount},"${o.currency}","${o.status}","${o.created_at}"\n`;
+        csv += `${[o.order_number, o.full_name, o.email, o.title, o.total_amount, o.currency, o.status, o.created_at].map(csvEscape).join(',')}\n`;
       }
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename="trishul_orders.csv"');
