@@ -1,0 +1,18 @@
+export {
+  LINEAR_UNIT_TO_MM,
+  toMm,
+  convertLinearValue,
+  convertWeightToKg,
+  SHAPE_DEFS,
+  SHAPE_MAP,
+  shapeMetaById,
+  calculateMetalShape,
+  type ShapeId,
+  type LinearUnit,
+  type WeightUnit,
+  type CalcMode,
+  type ShapeFieldSpec,
+  type ShapeMeta,
+  type ShapeDimMap,
+  type ShapeCalcResult,
+} from "@/shared/metalWeight.js";
